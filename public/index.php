@@ -190,7 +190,7 @@ function page_header(string $title, ?array $user): void {
         echo '<aside class="sidebar"><a class="logo" href="index.php">SIGSAS</a><p class="side-caption">Suivi sanitaire</p><nav>';
         echo '<a href="index.php?page=dashboard">Tableau de bord</a><a href="index.php?page=reports">Rapports</a>';
         if (in_array($user['role'],['admin','coordinator'],true)) echo '<a href="index.php?page=areas">Aires de Santé</a>';
-        if ($user['role']==='admin') echo '<a href="index.php?page=zones">Zones de Santé</a><a href="index.php?page=users">Utilisateurs</a>';
+        if ($user['role']==='admin') echo '<a href="index.php?page=zones">Zones de Santé</a><a href="index.php?page=users">Utilisateurs</a><a href="index.php?page=audit">Journal d’audit</a>';
         echo '</nav><div class="side-user"><strong>'.e($user['full_name']).'</strong><span>'.e(role_label($user['role'])).'</span>';
         echo '<form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="logout"><button class="link-button" type="submit">Déconnexion</button></form></div></aside>';
         echo '<main class="main"><header class="topbar"><span>Plateforme de gestion des aires de santé</span><span class="role-chip">'.e(role_label($user['role'])).'</span></header>';
@@ -218,7 +218,8 @@ $title = 'Tableau de bord';
 if ($page === 'zones') $title = 'Zones de Santé';
 if ($page === 'areas') $title = 'Aires de Santé';
 if ($page === 'users') $title = 'Utilisateurs';
-if ($page === 'reports' || $page === 'report-new') $title = 'Rapports sanitaires';
+if ($page === 'reports' || $page === 'report-new' || $page === 'report-view') $title = 'Rapports sanitaires';
+if ($page === 'audit') $title = 'Journal d’audit';
 page_header($title,$user);
 
 if ($page === 'dashboard') {
@@ -302,6 +303,31 @@ if ($page === 'dashboard') {
     echo '</select></label><label>Début de période<input type="date" name="period_start" required></label><label>Fin de période<input type="date" name="period_end" required></label></div><h2>Indicateurs</h2><div class="indicator-grid">';
     foreach($indicators as $i) echo '<label>'.e($i['label']).' <span class="muted">('.e($i['category']).' · '.e($i['unit']).')</span><input type="number" min="0" step="0.01" name="values['.$i['id'].']" value="0" required></label>';
     echo '</div><label>Observations générales<textarea name="summary_note" rows="3" maxlength="2000"></textarea></label><button class="button" type="submit">Enregistrer le brouillon</button></form></section>';
+} elseif ($page === 'report-view') {
+    $reportId = (int)($_GET['id'] ?? 0);
+    $stmt = $pdo->prepare('SELECT r.*,a.name AS area_name,a.id AS aid,z.name AS zone_name,z.id AS zid,u.full_name AS author FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id JOIN users u ON u.id=r.created_by WHERE r.id=?');
+    $stmt->execute([$reportId]);
+    $report = $stmt->fetch();
+    if (!$report || !can_access_area($user,(int)$report['area_id'],$pdo) && !can_access_zone($user,(int)$report['zid'])) {
+        http_response_code(404);
+        echo '<section class="panel"><h1>Rapport introuvable</h1><p>Ce rapport n’existe pas ou ne relève pas de votre périmètre.</p></section>';
+    } else {
+        echo '<section class="page-heading"><div><p class="eyebrow">Détail et contrôle</p><h1>Rapport de '.e($report['area_name']).'</h1><p class="muted">'.e($report['zone_name']).' · '.e($report['period_start']).' au '.e($report['period_end']).'</p></div><a class="button secondary" href="index.php?page=reports">Retour aux rapports</a></section>';
+        echo '<section class="panel"><div class="status-grid"><div><span>Statut</span><strong>'.e($report['status']).'</strong></div><div><span>Créé par</span><strong class="small">'.e($report['author']).'</strong></div><div><span>Soumis le</span><strong class="small">'.e($report['submitted_at']).'</strong></div><div><span>Revu le</span><strong class="small">'.e($report['reviewed_at']).'</strong></div></div>';
+        if ($report['summary_note']) echo '<p><strong>Observation :</strong> '.nl2br(e($report['summary_note'])).'</p>';
+        if ($report['review_comment']) echo '<p><strong>Commentaire de contrôle :</strong> '.e($report['review_comment']).'</p>';
+        echo '</section><section class="panel"><h2>Valeurs des indicateurs</h2><div class="table-wrap"><table><thead><tr><th>Catégorie</th><th>Indicateur</th><th>Valeur</th><th>Unité</th></tr></thead><tbody>';
+        $values = $pdo->prepare('SELECT i.category,i.label,i.unit,v.numeric_value FROM report_values v JOIN indicators i ON i.id=v.indicator_id WHERE v.report_id=? ORDER BY i.sort_order');
+        $values->execute([$reportId]);
+        foreach ($values->fetchAll() as $v) echo '<tr><td>'.e($v['category']).'</td><td>'.e($v['label']).'</td><td>'.e((string)$v['numeric_value']).'</td><td>'.e($v['unit']).'</td></tr>';
+        echo '</tbody></table></div></section>';
+        if (in_array($report['status'],['draft','rejected'],true) && can_access_area($user,(int)$report['area_id'],$pdo) && in_array($user['role'],['admin','coordinator','area_agent'],true)) {
+            echo '<section class="panel"><h2>Transmission</h2><form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="submit_report"><input type="hidden" name="report_id" value="'.$reportId.'"><button class="button" type="submit">Soumettre ce rapport</button></form></section>';
+        }
+        if ($report['status']==='submitted' && in_array($user['role'],['admin','coordinator'],true) && can_access_zone($user,(int)$report['zid'])) {
+            echo '<section class="panel"><h2>Contrôle du rapport</h2><form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="review_report"><input type="hidden" name="report_id" value="'.$reportId.'"><label>Commentaire de contrôle (obligatoire en cas de rejet)<input name="review_comment" maxlength="500" placeholder="Observation ou motif de rejet"></label><div style="display:flex;gap:8px;margin-top:14px"><button class="button" name="decision" value="validated">Valider</button><button class="button danger" name="decision" value="rejected">Rejeter</button></div></form></section>';
+        }
+    }
 } elseif ($page === 'reports') {
     $sql='SELECT r.*,a.name AS area_name,z.name AS zone_name,u.full_name AS author FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id JOIN users u ON u.id=r.created_by';
     if ($user['role']==='coordinator') $sql.=' WHERE z.id='.(int)$user['zone_id'];
@@ -312,16 +338,17 @@ if ($page === 'dashboard') {
     if(in_array($user['role'],['admin','coordinator','area_agent'],true)) echo '<a class="button" href="index.php?page=report-new">Nouveau rapport</a>';
     echo '</section><section class="panel"><div class="table-wrap"><table><thead><tr><th>Aire</th><th>Zone</th><th>Période</th><th>Créé par</th><th>Statut</th><th>Actions</th></tr></thead><tbody>';
     foreach($reports as $r) {
-        echo '<tr><td>'.e($r['area_name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['period_start']).' au '.e($r['period_end']).'</td><td>'.e($r['author']).'</td><td><span class="status '.e($r['status']).'">'.e($r['status']).'</span></td><td class="actions">';
-        if(in_array($r['status'],['draft','rejected'],true) && can_access_area($user,(int)$r['area_id'],$pdo) && in_array($user['role'],['admin','coordinator','area_agent'],true)) {
-            echo '<form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="submit_report"><input type="hidden" name="report_id" value="'.$r['id'].'"><button class="button small-button" type="submit">Soumettre</button></form>';
-        }
-        if($r['status']==='submitted' && in_array($user['role'],['admin','coordinator'],true)) {
-            echo '<form method="post" class="review-form"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="review_report"><input type="hidden" name="report_id" value="'.$r['id'].'"><input name="review_comment" placeholder="Commentaire (obligatoire si rejet)"><button class="button small-button" name="decision" value="validated">Valider</button><button class="button danger small-button" name="decision" value="rejected">Rejeter</button></form>';
-        }
-        echo '</td></tr>';
+        echo '<tr><td>'.e($r['area_name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['period_start']).' au '.e($r['period_end']).'</td><td>'.e($r['author']).'</td><td><span class="status '.e($r['status']).'">'.e($r['status']).'</span></td><td><a class="button small-button" href="index.php?page=report-view&id='.(int)$r['id'].'">Voir le rapport</a></td></tr>';
     }
     if(!$reports) echo '<tr><td colspan="6" class="empty">Aucun rapport enregistré pour le moment.</td></tr>';
+    echo '</tbody></table></div></section>';
+} elseif ($page === 'audit') {
+    require_role(['admin']);
+    echo '<section class="page-heading"><div><p class="eyebrow">Traçabilité</p><h1>Journal d’audit</h1><p class="muted">Historique des connexions et opérations sensibles.</p></div></section>';
+    echo '<section class="panel"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Objet</th><th>Détail</th><th>Adresse IP</th></tr></thead><tbody>';
+    $logs=$pdo->query('SELECT l.*,u.full_name FROM audit_logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.created_at DESC LIMIT 200')->fetchAll();
+    foreach($logs as $log) echo '<tr><td>'.e($log['created_at']).'</td><td>'.e($log['full_name']).'</td><td>'.e($log['action']).'</td><td>'.e($log['entity_type']).' #'.e((string)$log['entity_id']).'</td><td>'.e($log['details']).'</td><td>'.e($log['ip_address']).'</td></tr>';
+    if (!$logs) echo '<tr><td colspan="6" class="empty">Aucune opération enregistrée.</td></tr>';
     echo '</tbody></table></div></section>';
 } else {
     echo '<section class="panel"><h1>Page introuvable</h1><p>La page demandée n’existe pas.</p><a href="index.php">Retour au tableau de bord</a></section>';
