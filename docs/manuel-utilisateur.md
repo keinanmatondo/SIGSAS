@@ -84,7 +84,18 @@ Le menu Notifications affiche les événements liés aux rapports de votre péri
 
 L'export respecte le périmètre du compte connecté : un agent d'aire exporte les rapports de son aire, un coordonnateur ceux de sa Zone, un lecteur ceux de son périmètre et l'administrateur l'ensemble des rapports. Les données sont présentées sur une ligne par indicateur. L'export est enregistré dans le journal d'audit.
 
-## 11. Bonnes pratiques
+## 11. Suivi des transmissions et retards
+
+1. Ouvrir le menu **Suivi des transmissions**.
+2. Consulter la dernière période échue affichée pour chaque Aire de Santé accessible.
+3. Vérifier le statut : validé, soumis, brouillon, à corriger ou en retard.
+4. Cliquer sur **Voir** pour ouvrir le rapport associé lorsqu'il existe.
+
+La période est calculée automatiquement selon la fréquence de la Zone de Santé : semaine civile (lundi à dimanche), mois civil ou trimestre civil. Un rapport est signalé comme transmis en retard lorsque sa date de soumission est postérieure à la fin de la période. Un rapport absent, encore en brouillon ou rejeté après la clôture de la période est signalé comme en retard.
+
+Cette première version contrôle uniquement la dernière période échue. Elle n'envoie pas encore de rappel automatique et n'applique aucun délai de grâce. Les fréquences autres que hebdomadaire, mensuelle et trimestrielle nécessitent une règle de calcul complémentaire.
+
+## 12. Bonnes pratiques
 
 - Respecter la périodicité décidée par la Zone de Santé.
 - Vérifier les totaux avant de soumettre.
