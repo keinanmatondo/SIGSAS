@@ -125,10 +125,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $reportId = (int)$pdo->lastInsertId();
             }
             $valueStmt = $pdo->prepare('INSERT INTO report_values(report_id,indicator_id,numeric_value,note) VALUES(?,?,?,?)');
+            $indicatorCheck = $pdo->prepare('SELECT COUNT(*) FROM indicators WHERE id=? AND active=1');
             foreach (($_POST['values'] ?? []) as $indicatorId => $rawValue) {
                 $indicatorId = (int)$indicatorId;
                 $value = filter_var($rawValue,FILTER_VALIDATE_FLOAT);
-                if (!$value === false || $value === false || $value < 0) throw new RuntimeException('Valeur d’indicateur invalide.');
+                if ($value === false || $value < 0) throw new RuntimeException('Valeur d’indicateur invalide.');
+                $indicatorCheck->execute([$indicatorId]);
+                if ((int)$indicatorCheck->fetchColumn() !== 1) throw new RuntimeException('Indicateur non autorisé.');
                 $valueStmt->execute([$reportId,$indicatorId,$value,null]);
             }
             $pdo->commit();
@@ -163,8 +166,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute([$reportId]);
             $record = $stmt->fetch();
             if (!$record || !can_access_zone($user,(int)$record['zone_id'])) throw new RuntimeException('Rapport hors de votre périmètre.');
-            $pdo->prepare('UPDATE reports SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=? WHERE id=? AND status=\\'submitted\\'')
-                ->execute([$decision,$user['id'],$comment ?: null,$reportId]);
+            $pdo->prepare('UPDATE reports SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=? WHERE id=? AND status=?')
+                ->execute([$decision,$user['id'],$comment ?: null,$reportId,'submitted']);
             audit($pdo,(int)$user['id'],'report_'.$decision,'report',$reportId,$comment);
             flash($decision === 'validated' ? 'Rapport validé.' : 'Rapport rejeté.');
             redirect('index.php?page=reports');
