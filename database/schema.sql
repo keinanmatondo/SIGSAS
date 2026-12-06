@@ -118,6 +118,23 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS notifications (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ user_id BIGINT UNSIGNED NOT NULL,
+ report_id BIGINT UNSIGNED NULL,
+ title VARCHAR(150) NOT NULL,
+ message VARCHAR(500) NOT NULL,
+ notification_type ENUM('report_submitted','report_validated','report_rejected') NOT NULL,
+ is_read TINYINT(1) NOT NULL DEFAULT 0,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_notifications_user_read (user_id,is_read),
+ KEY idx_notifications_created (created_at),
+ CONSTRAINT fk_notification_user FOREIGN KEY (user_id) REFERENCES users(id)
+  ON UPDATE CASCADE ON DELETE CASCADE,
+ CONSTRAINT fk_notification_report FOREIGN KEY (report_id) REFERENCES reports(id)
+  ON UPDATE CASCADE ON DELETE SET NULL
+) ENGINE=InnoDB;
+
 INSERT IGNORE INTO report_frequencies (code,label,days_per_period) VALUES
 ('weekly','Hebdomadaire',7),('monthly','Mensuelle',30),('quarterly','Trimestrielle',90);
 
