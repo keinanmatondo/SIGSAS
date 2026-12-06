@@ -398,7 +398,12 @@ if ($page === 'dashboard') {
         $reportStmt->execute([(int)$area['id'],$period['start'],$period['end']]);
         $report = $reportStmt->fetch() ?: null;
         if ($report && $report['status'] === 'validated') {
-            $label = 'Validé'; $class = 'validated'; $monitorCounts['validated']++;
+            $submittedDate = $report['submitted_at'] ? substr((string)$report['submitted_at'],0,10) : null;
+            if ($submittedDate && $submittedDate > $period['end']) {
+                $label = 'Validé (soumis en retard)'; $class = 'validated'; $monitorCounts['late']++;
+            } else {
+                $label = 'Validé'; $class = 'validated'; $monitorCounts['validated']++;
+            }
         } elseif ($report && $report['status'] === 'submitted') {
             $submittedDate = $report['submitted_at'] ? substr((string)$report['submitted_at'],0,10) : null;
             if ($submittedDate && $submittedDate > $period['end']) {
@@ -425,9 +430,9 @@ if ($page === 'dashboard') {
         }
         $monitorRows[] = ['area'=>$area,'period'=>$period,'report'=>$report,'label'=>$label,'class'=>$class];
     }
-    echo '<section class="page-heading"><div><p class="eyebrow">Contrôle périodique</p><h1>Suivi des transmissions</h1><p class="muted">État des rapports attendus pour la période de chaque Zone de Santé.</p></div></section>';
+    echo '<section class="page-heading"><div><p class="eyebrow">Contrôle périodique</p><h1>Suivi des transmissions</h1><p class="muted">Contrôle de la dernière période échue pour chaque Aire de Santé.</p></div></section>';
     echo '<section class="stats"><article class="stat"><span>Rapports validés</span><strong>'.$monitorCounts['validated'].'</strong></article><article class="stat"><span>Soumis en attente</span><strong>'.$monitorCounts['submitted'].'</strong></article><article class="stat"><span>En retard</span><strong>'.$monitorCounts['late'].'</strong></article><article class="stat"><span>Périodes en cours</span><strong>'.$monitorCounts['ongoing'].'</strong></article></section>';
-    echo '<section class="panel"><p class="muted small">La période est calculée selon la fréquence de chaque Zone : semaine du lundi au dimanche, mois civil ou trimestre civil. Un rapport est considéré en retard après la fin de sa période s’il n’a pas été soumis. Aucun délai de grâce n’est appliqué dans cette version.</p><div class="table-wrap"><table><thead><tr><th>Zone</th><th>Aire de Santé</th><th>Fréquence</th><th>Période attendue</th><th>État</th><th>Rapport</th></tr></thead><tbody>';
+    echo '<section class="panel"><p class="muted small">La période contrôlée est la dernière période échue, calculée selon la fréquence de chaque Zone : semaine, mois ou trimestre civil. Un rapport soumis après la fin de sa période est signalé comme transmis en retard. Aucun délai de grâce n’est appliqué dans cette version.</p><div class="table-wrap"><table><thead><tr><th>Zone</th><th>Aire de Santé</th><th>Fréquence</th><th>Période attendue</th><th>État</th><th>Rapport</th></tr></thead><tbody>';
     foreach ($monitorRows as $row) {
         $area = $row['area']; $period = $row['period']; $report = $row['report'];
         echo '<tr><td>'.e($area['zone_name']).'</td><td>'.e($area['area_name']).'</td><td>'.e($area['frequency_label']).'</td>';
