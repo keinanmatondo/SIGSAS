@@ -81,10 +81,10 @@ function role_label(string $role): string {
     ][$role] ?? $role;
 }
 function can_access_zone(array $user, int $zoneId): bool {
-    return $user['role'] === 'admin' || (int)($user['zone_id'] ?? 0) === $zoneId;
+    return $user['role'] === 'admin' || ($user['role'] === 'reader' && empty($user['zone_id'])) || (int)($user['zone_id'] ?? 0) === $zoneId;
 }
 function can_access_area(array $user, int $areaId, PDO $pdo): bool {
-    if ($user['role'] === 'admin') return true;
+    if ($user['role'] === 'admin' || ($user['role'] === 'reader' && empty($user['zone_id']))) return true;
     if ($user['role'] === 'area_agent') return (int)($user['area_id'] ?? 0) === $areaId;
     $stmt = $pdo->prepare('SELECT zone_id FROM health_areas WHERE id=?');
     $stmt->execute([$areaId]);
