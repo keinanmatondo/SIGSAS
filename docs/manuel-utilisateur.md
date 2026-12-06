@@ -66,7 +66,25 @@ Le tableau de bord présente le nombre de Zones et d'Aires accessibles à l'util
 
 Les chiffres dépendent du périmètre d'autorisation du compte connecté.
 
-## 9. Bonnes pratiques
+## 9. Notifications
+
+Le menu Notifications affiche les événements liés aux rapports de votre périmètre.
+
+- Lorsqu'un rapport est soumis, les coordonnateurs actifs de la Zone concernée reçoivent une notification.
+- Après validation ou rejet, l'auteur du rapport reçoit une notification.
+- Une notification peut être marquée comme lue individuellement ou toutes les notifications peuvent être marquées comme lues.
+- Le nombre de notifications non lues apparaît dans le menu.
+
+## 10. Exporter les rapports
+
+1. Ouvrir Rapports sanitaires.
+2. Cliquer sur Exporter en CSV.
+3. Enregistrer le fichier proposé par le navigateur.
+4. Ouvrir le fichier avec un tableur compatible CSV, par exemple LibreOffice Calc ou Microsoft Excel.
+
+L'export respecte le périmètre du compte connecté : un agent d'aire exporte les rapports de son aire, un coordonnateur ceux de sa Zone, un lecteur ceux de son périmètre et l'administrateur l'ensemble des rapports. Les données sont présentées sur une ligne par indicateur. L'export est enregistré dans le journal d'audit.
+
+## 11. Bonnes pratiques
 
 - Respecter la périodicité décidée par la Zone de Santé.
 - Vérifier les totaux avant de soumettre.
