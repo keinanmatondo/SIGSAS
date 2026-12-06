@@ -359,9 +359,10 @@ if ($page === 'dashboard') {
     if ($user['role']==='area_agent') $sql.=' WHERE a.id='.(int)$user['area_id'];
     $sql.=' ORDER BY r.period_start DESC,r.created_at DESC';
     $reports=$pdo->query($sql)->fetchAll();
-    echo '<section class="page-heading"><div><p class="eyebrow">Collecte des données</p><h1>Rapports sanitaires</h1><p class="muted">Suivre les rapports créés, soumis et validés.</p></div>';
+    echo '<section class="page-heading"><div><p class="eyebrow">Collecte des données</p><h1>Rapports sanitaires</h1><p class="muted">Suivre les rapports créés, soumis et validés.</p></div><div style="display:flex;gap:8px;flex-wrap:wrap">';
+    echo '<a class="button secondary" href="export.php">Exporter en CSV</a>';
     if(in_array($user['role'],['admin','coordinator','area_agent'],true)) echo '<a class="button" href="index.php?page=report-new">Nouveau rapport</a>';
-    echo '</section><section class="panel"><div class="table-wrap"><table><thead><tr><th>Aire</th><th>Zone</th><th>Période</th><th>Créé par</th><th>Statut</th><th>Actions</th></tr></thead><tbody>';
+    echo '</div></section><section class="panel"><div class="table-wrap"><table><thead><tr><th>Aire</th><th>Zone</th><th>Période</th><th>Créé par</th><th>Statut</th><th>Actions</th></tr></thead><tbody>';
     foreach($reports as $r) {
         echo '<tr><td>'.e($r['area_name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['period_start']).' au '.e($r['period_end']).'</td><td>'.e($r['author']).'</td><td><span class="status '.e($r['status']).'">'.e($r['status']).'</span></td><td><a class="button small-button" href="index.php?page=report-view&id='.(int)$r['id'].'">Voir le rapport</a></td></tr>';
     }
