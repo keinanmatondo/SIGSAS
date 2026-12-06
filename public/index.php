@@ -1,0 +1,326 @@
+<?php
+declare(strict_types=1);
+require_once dirname(__DIR__) . '/app/bootstrap.php';
+
+$page = (string)($_GET['page'] ?? (current_user() ? 'dashboard' : 'login'));
+$user = current_user();
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = (string)($_POST['action'] ?? '');
+    try {
+        verify_csrf();
+
+        if ($action === 'login') {
+            $email = filter_var(trim((string)($_POST['email'] ?? '')), FILTER_VALIDATE_EMAIL);
+            $password = (string)($_POST['password'] ?? '');
+            $stmt = $pdo->prepare('SELECT * FROM users WHERE email=? AND active=1 LIMIT 1');
+            $stmt->execute([$email ?: '']);
+            $account = $stmt->fetch();
+            if (!$account || !password_verify($password, $account['password_hash'])) {
+                flash('Identifiants incorrects ou compte désactivé.', 'error');
+                redirect('index.php?page=login');
+            }
+            session_regenerate_id(true);
+            unset($account['password_hash']);
+            $_SESSION['user'] = $account;
+            $pdo->prepare('UPDATE users SET last_login_at=NOW() WHERE id=?')->execute([$account['id']]);
+            audit($pdo,(int)$account['id'],'login','user',(int)$account['id']);
+            redirect('index.php?page=dashboard');
+        }
+
+        $user = require_login();
+
+        if ($action === 'logout') {
+            audit($pdo,(int)$user['id'],'logout','user',(int)$user['id']);
+            $_SESSION = [];
+            session_regenerate_id(true);
+            flash('Vous êtes déconnecté.');
+            redirect('index.php?page=login');
+        }
+
+        if ($action === 'create_zone') {
+            require_role(['admin']);
+            $code = strtoupper(trim((string)($_POST['code'] ?? '')));
+            $name = trim((string)($_POST['name'] ?? ''));
+            $province = trim((string)($_POST['province'] ?? ''));
+            $territory = trim((string)($_POST['territory'] ?? ''));
+            $frequencyId = (int)($_POST['frequency_id'] ?? 0);
+            if ($code === '' || $name === '' || $frequencyId < 1) {
+                throw new RuntimeException('Code, nom et fréquence sont obligatoires.');
+            }
+            $stmt = $pdo->prepare('INSERT INTO health_zones(code,name,province,territory,frequency_id) VALUES(?,?,?,?,?)');
+            $stmt->execute([$code,$name,$province ?: null,$territory ?: null,$frequencyId]);
+            audit($pdo,(int)$user['id'],'zone_created','health_zone',(int)$pdo->lastInsertId(),$code);
+            flash('Zone de Santé enregistrée.');
+            redirect('index.php?page=zones');
+        }
+
+        if ($action === 'create_area') {
+            require_role(['admin','coordinator']);
+            $zoneId = (int)($_POST['zone_id'] ?? 0);
+            $code = strtoupper(trim((string)($_POST['code'] ?? '')));
+            $name = trim((string)($_POST['name'] ?? ''));
+            if (!can_access_zone($user,$zoneId) || $code === '' || $name === '') {
+                throw new RuntimeException('Données invalides ou Zone non autorisée.');
+            }
+            $stmt = $pdo->prepare('INSERT INTO health_areas(zone_id,code,name,address,contact_person,phone) VALUES(?,?,?,?,?,?)');
+            $stmt->execute([$zoneId,$code,$name,trim((string)($_POST['address'] ?? '')) ?: null,
+                trim((string)($_POST['contact_person'] ?? '')) ?: null,trim((string)($_POST['phone'] ?? '')) ?: null]);
+            audit($pdo,(int)$user['id'],'area_created','health_area',(int)$pdo->lastInsertId(),$code);
+            flash('Aire de Santé enregistrée.');
+            redirect('index.php?page=areas');
+        }
+
+        if ($action === 'create_user') {
+            require_role(['admin']);
+            $name = trim((string)($_POST['full_name'] ?? ''));
+            $email = filter_var(trim((string)($_POST['email'] ?? '')),FILTER_VALIDATE_EMAIL);
+            $password = (string)($_POST['password'] ?? '');
+            $role = (string)($_POST['role'] ?? '');
+            $zoneId = (int)($_POST['zone_id'] ?? 0) ?: null;
+            $areaId = (int)($_POST['area_id'] ?? 0) ?: null;
+            if ($name === '' || !$email || strlen($password) < 12 || !in_array($role,['admin','coordinator','area_agent','reader'],true)) {
+                throw new RuntimeException('Vérifiez les champs et utilisez un mot de passe de 12 caractères minimum.');
+            }
+            if ($role === 'coordinator' && !$zoneId) throw new RuntimeException('Un coordonnateur doit être rattaché à une Zone.');
+            if ($role === 'area_agent' && !$areaId) throw new RuntimeException('Un agent doit être rattaché à une Aire.');
+            if ($areaId) {
+                $a = $pdo->prepare('SELECT zone_id FROM health_areas WHERE id=?');
+                $a->execute([$areaId]);
+                $areaZone = $a->fetchColumn();
+                if ($areaZone === false || ($zoneId && (int)$areaZone !== $zoneId)) throw new RuntimeException('Aire et Zone incompatibles.');
+                $zoneId = (int)$areaZone;
+            }
+            $stmt = $pdo->prepare('INSERT INTO users(zone_id,area_id,full_name,email,password_hash,role) VALUES(?,?,?,?,?,?)');
+            $stmt->execute([$zoneId,$areaId,$name,$email,password_hash($password,PASSWORD_DEFAULT),$role]);
+            audit($pdo,(int)$user['id'],'user_created','user',(int)$pdo->lastInsertId(),$email);
+            flash('Compte utilisateur créé.');
+            redirect('index.php?page=users');
+        }
+
+        if ($action === 'save_report') {
+            require_role(['admin','coordinator','area_agent']);
+            $areaId = (int)($_POST['area_id'] ?? 0);
+            if (!$areaId || !can_access_area($user,$areaId,$pdo)) throw new RuntimeException('Aire non autorisée.');
+            $start = (string)($_POST['period_start'] ?? '');
+            $end = (string)($_POST['period_end'] ?? '');
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/',$start) || !preg_match('/^\d{4}-\d{2}-\d{2}$/',$end) || $end < $start) {
+                throw new RuntimeException('Période invalide.');
+            }
+            $pdo->beginTransaction();
+            $stmt = $pdo->prepare("SELECT id,status,created_by FROM reports WHERE area_id=? AND period_start=? AND period_end=?");
+            $stmt->execute([$areaId,$start,$end]);
+            $existing = $stmt->fetch();
+            if ($existing && !in_array($existing['status'],['draft','rejected'],true)) {
+                throw new RuntimeException('Un rapport soumis ou validé existe déjà pour cette période.');
+            }
+            if ($existing) {
+                $reportId = (int)$existing['id'];
+                $pdo->prepare("UPDATE reports SET status='draft',summary_note=?,created_by=?,reviewed_by=NULL,reviewed_at=NULL,review_comment=NULL WHERE id=?")
+                    ->execute([trim((string)($_POST['summary_note'] ?? '')) ?: null,$user['id'],$reportId]);
+                $pdo->prepare('DELETE FROM report_values WHERE report_id=?')->execute([$reportId]);
+            } else {
+                $stmt = $pdo->prepare("INSERT INTO reports(area_id,period_start,period_end,status,summary_note,created_by) VALUES(?,?,?,'draft',?,?)");
+                $stmt->execute([$areaId,$start,$end,trim((string)($_POST['summary_note'] ?? '')) ?: null,$user['id']]);
+                $reportId = (int)$pdo->lastInsertId();
+            }
+            $valueStmt = $pdo->prepare('INSERT INTO report_values(report_id,indicator_id,numeric_value,note) VALUES(?,?,?,?)');
+            foreach (($_POST['values'] ?? []) as $indicatorId => $rawValue) {
+                $indicatorId = (int)$indicatorId;
+                $value = filter_var($rawValue,FILTER_VALIDATE_FLOAT);
+                if (!$value === false || $value === false || $value < 0) throw new RuntimeException('Valeur d’indicateur invalide.');
+                $valueStmt->execute([$reportId,$indicatorId,$value,null]);
+            }
+            $pdo->commit();
+            audit($pdo,(int)$user['id'],'report_saved','report',$reportId);
+            flash('Rapport enregistré en brouillon. Vous pouvez ensuite le soumettre.');
+            redirect('index.php?page=reports');
+        }
+
+        if ($action === 'submit_report') {
+            require_role(['admin','coordinator','area_agent']);
+            $reportId = (int)($_POST['report_id'] ?? 0);
+            $stmt = $pdo->prepare('SELECT r.*,a.id AS aid FROM reports r JOIN health_areas a ON a.id=r.area_id WHERE r.id=?');
+            $stmt->execute([$reportId]);
+            $report = $stmt->fetch();
+            if (!$report || !can_access_area($user,(int)$report['area_id'],$pdo) ||
+                !in_array($report['status'],['draft','rejected'],true)) throw new RuntimeException('Rapport non disponible pour soumission.');
+            $pdo->prepare("UPDATE reports SET status='submitted',submitted_at=NOW(),review_comment=NULL WHERE id=?")->execute([$reportId]);
+            audit($pdo,(int)$user['id'],'report_submitted','report',$reportId);
+            flash('Rapport transmis à la Zone de Santé.');
+            redirect('index.php?page=reports');
+        }
+
+        if ($action === 'review_report') {
+            require_role(['admin','coordinator']);
+            $reportId = (int)($_POST['report_id'] ?? 0);
+            $decision = (string)($_POST['decision'] ?? '');
+            $comment = trim((string)($_POST['review_comment'] ?? ''));
+            if (!in_array($decision,['validated','rejected'],true) || ($decision === 'rejected' && $comment === '')) {
+                throw new RuntimeException('Ajoutez un commentaire obligatoire en cas de rejet.');
+            }
+            $stmt = $pdo->prepare('SELECT r.area_id,a.zone_id FROM reports r JOIN health_areas a ON a.id=r.area_id WHERE r.id=?');
+            $stmt->execute([$reportId]);
+            $record = $stmt->fetch();
+            if (!$record || !can_access_zone($user,(int)$record['zone_id'])) throw new RuntimeException('Rapport hors de votre périmètre.');
+            $pdo->prepare('UPDATE reports SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=? WHERE id=? AND status=\\'submitted\\'')
+                ->execute([$decision,$user['id'],$comment ?: null,$reportId]);
+            audit($pdo,(int)$user['id'],'report_'.$decision,'report',$reportId,$comment);
+            flash($decision === 'validated' ? 'Rapport validé.' : 'Rapport rejeté.');
+            redirect('index.php?page=reports');
+        }
+
+        throw new RuntimeException('Action non reconnue.');
+    } catch (Throwable $exception) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('SIGSAS action error: '.$exception->getMessage());
+        flash($exception instanceof PDOException ? 'Opération impossible. Vérifiez les données saisies et les contraintes.' : $exception->getMessage(),'error');
+        redirect('index.php?page=' . ($page === 'login' ? 'login' : 'dashboard'));
+    }
+}
+
+function page_header(string $title, ?array $user): void {
+    $flash = take_flash();
+    echo '<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
+    echo '<title>'.e($title).' — SIGSAS</title><link rel="stylesheet" href="assets/style.css"></head><body>';
+    if ($user) {
+        echo '<aside class="sidebar"><a class="logo" href="index.php">SIGSAS</a><p class="side-caption">Suivi sanitaire</p><nav>';
+        echo '<a href="index.php?page=dashboard">Tableau de bord</a><a href="index.php?page=reports">Rapports</a>';
+        if (in_array($user['role'],['admin','coordinator'],true)) echo '<a href="index.php?page=areas">Aires de Santé</a>';
+        if ($user['role']==='admin') echo '<a href="index.php?page=zones">Zones de Santé</a><a href="index.php?page=users">Utilisateurs</a>';
+        echo '</nav><div class="side-user"><strong>'.e($user['full_name']).'</strong><span>'.e(role_label($user['role'])).'</span>';
+        echo '<form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="logout"><button class="link-button" type="submit">Déconnexion</button></form></div></aside>';
+        echo '<main class="main"><header class="topbar"><span>Plateforme de gestion des aires de santé</span><span class="role-chip">'.e(role_label($user['role'])).'</span></header>';
+    }
+    if ($flash) echo '<div class="flash '.e($flash['type']).'">'.e($flash['message']).'</div>';
+}
+function page_footer(?array $user): void {
+    if ($user) echo '<footer class="footer">SIGSAS · Démonstrateur académique · Ne pas saisir de données nominatives de patients</footer></main>';
+    echo '</body></html>';
+}
+
+if (!$user && $page !== 'login') redirect('index.php?page=login');
+
+if ($page === 'login') {
+    page_header('Connexion',null);
+    echo '<main class="auth-page"><section class="auth-card"><div class="brand-mark">S</div><p class="eyebrow">Plateforme sanitaire</p><h1>Connexion à SIGSAS</h1><p class="muted">Système de gestion et de suivi des aires de santé</p>';
+    echo '<form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="login">';
+    echo '<label>Adresse e-mail<input type="email" name="email" autocomplete="username" required></label><label>Mot de passe<input type="password" name="password" autocomplete="current-password" required></label>';
+    echo '<button class="button full" type="submit">Se connecter</button></form><p class="small muted">Accès réservé aux utilisateurs autorisés.</p></section></main>';
+    page_footer(null); exit;
+}
+
+$user = require_login();
+$title = 'Tableau de bord';
+if ($page === 'zones') $title = 'Zones de Santé';
+if ($page === 'areas') $title = 'Aires de Santé';
+if ($page === 'users') $title = 'Utilisateurs';
+if ($page === 'reports' || $page === 'report-new') $title = 'Rapports sanitaires';
+page_header($title,$user);
+
+if ($page === 'dashboard') {
+    $where = ''; $params = [];
+    if ($user['role'] === 'coordinator') { $where = ' WHERE z.id=?'; $params[] = $user['zone_id']; }
+    elseif ($user['role'] === 'area_agent') { $where = ' WHERE a.id=?'; $params[] = $user['area_id']; }
+    $zoneCount = $user['role']==='admin' ? (int)$pdo->query('SELECT COUNT(*) FROM health_zones WHERE active=1')->fetchColumn() : 1;
+    $areaSql = 'SELECT COUNT(*) FROM health_areas a JOIN health_zones z ON z.id=a.zone_id';
+    if ($user['role']==='coordinator') $areaSql .= ' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='area_agent') $areaSql .= ' WHERE a.id='.(int)$user['area_id'];
+    $areaCount = (int)$pdo->query($areaSql)->fetchColumn();
+    $reportSql = 'SELECT r.status,COUNT(*) AS total FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id';
+    if ($user['role']==='coordinator') $reportSql .= ' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='area_agent') $reportSql .= ' WHERE a.id='.(int)$user['area_id'];
+    $reportSql .= ' GROUP BY r.status';
+    $statuses = ['draft'=>0,'submitted'=>0,'validated'=>0,'rejected'=>0];
+    foreach ($pdo->query($reportSql)->fetchAll() as $row) $statuses[$row['status']] = (int)$row['total'];
+    echo '<section class="page-heading"><div><p class="eyebrow">Vue générale</p><h1>Tableau de bord</h1><p class="muted">Suivi des transmissions et validation des rapports agrégés.</p></div><a class="button" href="index.php?page=report-new">Nouveau rapport</a></section>';
+    echo '<section class="stats"><article class="stat"><span>Zones de Santé</span><strong>'.$zoneCount.'</strong></article><article class="stat"><span>Aires de Santé</span><strong>'.$areaCount.'</strong></article><article class="stat"><span>En attente</span><strong>'.$statuses['submitted'].'</strong></article><article class="stat"><span>Validés</span><strong>'.$statuses['validated'].'</strong></article></section>';
+    echo '<section class="panel"><div class="panel-head"><h2>État des rapports</h2><a href="index.php?page=reports">Consulter les rapports →</a></div><div class="status-grid">';
+    foreach (['draft'=>'Brouillons','submitted'=>'Soumis','validated'=>'Validés','rejected'=>'Rejetés'] as $key=>$label) echo '<div><span>'.e($label).'</span><strong>'.$statuses[$key].'</strong></div>';
+    echo '</div></section>';
+    $latestSql = 'SELECT r.id,r.period_start,r.period_end,r.status,a.name AS area_name,z.name AS zone_name FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id';
+    if ($user['role']==='coordinator') $latestSql .= ' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='area_agent') $latestSql .= ' WHERE a.id='.(int)$user['area_id'];
+    $latestSql .= ' ORDER BY r.updated_at DESC LIMIT 8';
+    echo '<section class="panel"><div class="panel-head"><h2>Dernières transmissions</h2><a href="index.php?page=reports">Tout voir</a></div><div class="table-wrap"><table><thead><tr><th>Aire</th><th>Zone</th><th>Période</th><th>Statut</th></tr></thead><tbody>';
+    foreach ($pdo->query($latestSql)->fetchAll() as $r) echo '<tr><td>'.e($r['area_name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['period_start']).' au '.e($r['period_end']).'</td><td><span class="status '.e($r['status']).'">'.e($r['status']).'</span></td></tr>';
+    echo '</tbody></table></div></section>';
+} elseif ($page === 'zones') {
+    require_role(['admin']);
+    echo '<section class="page-heading"><div><p class="eyebrow">Administration</p><h1>Zones de Santé</h1><p class="muted">Créer et organiser les Zones suivies par SIGSAS.</p></div></section>';
+    echo '<section class="panel"><h2>Ajouter une Zone</h2><form class="form-grid" method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="create_zone">';
+    echo '<label>Code<input name="code" required></label><label>Nom de la Zone<input name="name" required></label><label>Province<input name="province"></label><label>Territoire / Ville<input name="territory"></label><label>Fréquence<select name="frequency_id" required>';
+    foreach ($pdo->query('SELECT id,label FROM report_frequencies WHERE active=1')->fetchAll() as $f) echo '<option value="'.$f['id'].'">'.e($f['label']).'</option>';
+    echo '</select></label><div class="form-action"><button class="button" type="submit">Enregistrer la Zone</button></div></form></section>';
+    echo '<section class="panel"><h2>Zones enregistrées</h2><div class="table-wrap"><table><thead><tr><th>Code</th><th>Zone de Santé</th><th>Province</th><th>Territoire / Ville</th><th>Fréquence</th></tr></thead><tbody>';
+    $rows=$pdo->query('SELECT z.*,f.label AS frequency FROM health_zones z JOIN report_frequencies f ON f.id=z.frequency_id ORDER BY z.name')->fetchAll();
+    foreach($rows as $r) echo '<tr><td>'.e($r['code']).'</td><td>'.e($r['name']).'</td><td>'.e($r['province']).'</td><td>'.e($r['territory']).'</td><td>'.e($r['frequency']).'</td></tr>';
+    echo '</tbody></table></div></section>';
+} elseif ($page === 'areas') {
+    require_role(['admin','coordinator']);
+    $zones = $user['role']==='admin' ? $pdo->query('SELECT id,name FROM health_zones WHERE active=1 ORDER BY name')->fetchAll() : $pdo->prepare('SELECT id,name FROM health_zones WHERE id=? AND active=1');
+    if ($user['role']==='coordinator') { $zones->execute([$user['zone_id']]); $zones=$zones->fetchAll(); }
+    echo '<section class="page-heading"><div><p class="eyebrow">Organisation sanitaire</p><h1>Aires de Santé</h1><p class="muted">Rattachement des aires à leur Zone de Santé.</p></div></section>';
+    echo '<section class="panel"><h2>Ajouter une Aire</h2><form class="form-grid" method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="create_area"><label>Zone de Santé<select name="zone_id" required>';
+    foreach($zones as $z) echo '<option value="'.$z['id'].'">'.e($z['name']).'</option>';
+    echo '</select></label><label>Code de l’aire<input name="code" required></label><label>Nom de l’aire<input name="name" required></label><label>Adresse / Localité<input name="address"></label><label>Infirmier titulaire / Contact<input name="contact_person"></label><label>Téléphone<input name="phone"></label><div class="form-action"><button class="button" type="submit">Enregistrer l’aire</button></div></form></section>';
+    $sql='SELECT a.*,z.name AS zone_name FROM health_areas a JOIN health_zones z ON z.id=a.zone_id';
+    if($user['role']==='coordinator') $sql.=' WHERE z.id='.(int)$user['zone_id'];
+    $sql.=' ORDER BY z.name,a.name';
+    echo '<section class="panel"><h2>Liste des aires</h2><div class="table-wrap"><table><thead><tr><th>Code</th><th>Aire</th><th>Zone</th><th>Contact</th><th>Téléphone</th></tr></thead><tbody>';
+    foreach($pdo->query($sql)->fetchAll() as $r) echo '<tr><td>'.e($r['code']).'</td><td>'.e($r['name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['contact_person']).'</td><td>'.e($r['phone']).'</td></tr>';
+    echo '</tbody></table></div></section>';
+} elseif ($page === 'users') {
+    require_role(['admin']);
+    echo '<section class="page-heading"><div><p class="eyebrow">Administration</p><h1>Utilisateurs</h1><p class="muted">Créer les comptes et attribuer les rôles d’accès.</p></div></section>';
+    echo '<section class="panel"><h2>Créer un compte</h2><form class="form-grid" method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="create_user">';
+    echo '<label>Nom complet<input name="full_name" required></label><label>E-mail<input type="email" name="email" required></label><label>Mot de passe initial (12 caractères min.)<input type="password" name="password" minlength="12" required></label><label>Rôle<select name="role"><option value="coordinator">Coordonnateur de Zone</option><option value="area_agent">Agent d’aire</option><option value="reader">Lecteur</option><option value="admin">Administrateur</option></select></label>';
+    echo '<label>Zone de Santé<select name="zone_id"><option value="">-- sélectionner --</option>';
+    foreach($pdo->query('SELECT id,name FROM health_zones ORDER BY name')->fetchAll() as $z) echo '<option value="'.$z['id'].'">'.e($z['name']).'</option>';
+    echo '</select></label><label>Aire de Santé<select name="area_id"><option value="">-- aucune --</option>';
+    foreach($pdo->query('SELECT a.id,a.name,z.name AS zone_name FROM health_areas a JOIN health_zones z ON z.id=a.zone_id ORDER BY z.name,a.name')->fetchAll() as $a) echo '<option value="'.$a['id'].'">'.e($a['zone_name'].' — '.$a['name']).'</option>';
+    echo '</select></label><div class="form-action"><button class="button" type="submit">Créer le compte</button></div></form></section>';
+    echo '<section class="panel"><h2>Comptes existants</h2><div class="table-wrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Zone</th><th>Statut</th></tr></thead><tbody>';
+    $sql='SELECT u.*,z.name AS zone_name FROM users u LEFT JOIN health_zones z ON z.id=u.zone_id ORDER BY u.full_name';
+    foreach($pdo->query($sql)->fetchAll() as $r) echo '<tr><td>'.e($r['full_name']).'</td><td>'.e($r['email']).'</td><td>'.e(role_label($r['role'])).'</td><td>'.e($r['zone_name']).'</td><td>'.($r['active']?'Actif':'Désactivé').'</td></tr>';
+    echo '</tbody></table></div></section>';
+} elseif ($page === 'report-new') {
+    require_role(['admin','coordinator','area_agent']);
+    if ($user['role']==='area_agent') {
+        $stmt=$pdo->prepare('SELECT id,name FROM health_areas WHERE id=? AND active=1'); $stmt->execute([$user['area_id']]); $areas=$stmt->fetchAll();
+    } elseif ($user['role']==='coordinator') {
+        $stmt=$pdo->prepare('SELECT id,name FROM health_areas WHERE zone_id=? AND active=1 ORDER BY name'); $stmt->execute([$user['zone_id']]); $areas=$stmt->fetchAll();
+    } else $areas=$pdo->query('SELECT id,name FROM health_areas WHERE active=1 ORDER BY name')->fetchAll();
+    $indicators=$pdo->query('SELECT id,label,unit,category FROM indicators WHERE active=1 ORDER BY sort_order')->fetchAll();
+    echo '<section class="page-heading"><div><p class="eyebrow">Transmission</p><h1>Nouveau rapport</h1><p class="muted">Saisir uniquement des totaux agrégés pour la période.</p></div><a class="button secondary" href="index.php?page=reports">Retour</a></section>';
+    echo '<section class="panel"><form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="save_report"><div class="form-grid">';
+    echo '<label>Aire de Santé<select name="area_id" required>';
+    foreach($areas as $a) echo '<option value="'.$a['id'].'">'.e($a['name']).'</option>';
+    echo '</select></label><label>Début de période<input type="date" name="period_start" required></label><label>Fin de période<input type="date" name="period_end" required></label></div><h2>Indicateurs</h2><div class="indicator-grid">';
+    foreach($indicators as $i) echo '<label>'.e($i['label']).' <span class="muted">('.e($i['category']).' · '.e($i['unit']).')</span><input type="number" min="0" step="0.01" name="values['.$i['id'].']" value="0" required></label>';
+    echo '</div><label>Observations générales<textarea name="summary_note" rows="3" maxlength="2000"></textarea></label><button class="button" type="submit">Enregistrer le brouillon</button></form></section>';
+} elseif ($page === 'reports') {
+    $sql='SELECT r.*,a.name AS area_name,z.name AS zone_name,u.full_name AS author FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id JOIN users u ON u.id=r.created_by';
+    if ($user['role']==='coordinator') $sql.=' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='area_agent') $sql.=' WHERE a.id='.(int)$user['area_id'];
+    $sql.=' ORDER BY r.period_start DESC,r.created_at DESC';
+    $reports=$pdo->query($sql)->fetchAll();
+    echo '<section class="page-heading"><div><p class="eyebrow">Collecte des données</p><h1>Rapports sanitaires</h1><p class="muted">Suivre les rapports créés, soumis et validés.</p></div>';
+    if(in_array($user['role'],['admin','coordinator','area_agent'],true)) echo '<a class="button" href="index.php?page=report-new">Nouveau rapport</a>';
+    echo '</section><section class="panel"><div class="table-wrap"><table><thead><tr><th>Aire</th><th>Zone</th><th>Période</th><th>Créé par</th><th>Statut</th><th>Actions</th></tr></thead><tbody>';
+    foreach($reports as $r) {
+        echo '<tr><td>'.e($r['area_name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['period_start']).' au '.e($r['period_end']).'</td><td>'.e($r['author']).'</td><td><span class="status '.e($r['status']).'">'.e($r['status']).'</span></td><td class="actions">';
+        if(in_array($r['status'],['draft','rejected'],true) && can_access_area($user,(int)$r['area_id'],$pdo) && in_array($user['role'],['admin','coordinator','area_agent'],true)) {
+            echo '<form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="submit_report"><input type="hidden" name="report_id" value="'.$r['id'].'"><button class="button small-button" type="submit">Soumettre</button></form>';
+        }
+        if($r['status']==='submitted' && in_array($user['role'],['admin','coordinator'],true)) {
+            echo '<form method="post" class="review-form"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="review_report"><input type="hidden" name="report_id" value="'.$r['id'].'"><input name="review_comment" placeholder="Commentaire (obligatoire si rejet)"><button class="button small-button" name="decision" value="validated">Valider</button><button class="button danger small-button" name="decision" value="rejected">Rejeter</button></form>';
+        }
+        echo '</td></tr>';
+    }
+    if(!$reports) echo '<tr><td colspan="6" class="empty">Aucun rapport enregistré pour le moment.</td></tr>';
+    echo '</tbody></table></div></section>';
+} else {
+    echo '<section class="panel"><h1>Page introuvable</h1><p>La page demandée n’existe pas.</p><a href="index.php">Retour au tableau de bord</a></section>';
+}
+page_footer($user);
