@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once dirname(__DIR__) . '/app/bootstrap.php';
+require_once dirname(__DIR__) . '/app/notifications.php';
 
 $page = (string)($_GET['page'] ?? (current_user() ? 'dashboard' : 'login'));
 $user = current_user();
@@ -36,6 +37,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             session_regenerate_id(true);
             flash('Vous êtes déconnecté.');
             redirect('index.php?page=login');
+        }
+
+        if ($action === 'mark_notification_read') {
+            $notificationId = (int)($_POST['notification_id'] ?? 0);
+            $stmt = $pdo->prepare('UPDATE notifications SET is_read=1 WHERE id=? AND user_id=?');
+            $stmt->execute([$notificationId, $user['id']]);
+            flash('Notification marquée comme lue.');
+            redirect('index.php?page=notifications');
+        }
+
+        if ($action === 'mark_all_notifications_read') {
+            $stmt = $pdo->prepare('UPDATE notifications SET is_read=1 WHERE user_id=? AND is_read=0');
+            $stmt->execute([$user['id']]);
+            flash('Toutes les notifications ont été marquées comme lues.');
+            redirect('index.php?page=notifications');
         }
 
         if ($action === 'create_zone') {
@@ -143,12 +159,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'submit_report') {
             require_role(['admin','coordinator','area_agent']);
             $reportId = (int)($_POST['report_id'] ?? 0);
-            $stmt = $pdo->prepare('SELECT r.*,a.id AS aid FROM reports r JOIN health_areas a ON a.id=r.area_id WHERE r.id=?');
+            $stmt = $pdo->prepare('SELECT r.*,a.id AS aid,a.zone_id,a.name AS area_name FROM reports r JOIN health_areas a ON a.id=r.area_id WHERE r.id=?');
             $stmt->execute([$reportId]);
             $report = $stmt->fetch();
             if (!$report || !can_access_area($user,(int)$report['area_id'],$pdo) ||
                 !in_array($report['status'],['draft','rejected'],true)) throw new RuntimeException('Rapport non disponible pour soumission.');
             $pdo->prepare("UPDATE reports SET status='submitted',submitted_at=NOW(),review_comment=NULL WHERE id=?")->execute([$reportId]);
+            notify_zone_coordinators($pdo,(int)$report['zone_id'],$reportId,(string)$report['area_name']);
             audit($pdo,(int)$user['id'],'report_submitted','report',$reportId);
             flash('Rapport transmis à la Zone de Santé.');
             redirect('index.php?page=reports');
@@ -162,12 +179,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!in_array($decision,['validated','rejected'],true) || ($decision === 'rejected' && $comment === '')) {
                 throw new RuntimeException('Ajoutez un commentaire obligatoire en cas de rejet.');
             }
-            $stmt = $pdo->prepare('SELECT r.area_id,a.zone_id FROM reports r JOIN health_areas a ON a.id=r.area_id WHERE r.id=?');
+            $stmt = $pdo->prepare('SELECT r.area_id,r.created_by,a.zone_id FROM reports r JOIN health_areas a ON a.id=r.area_id WHERE r.id=?');
             $stmt->execute([$reportId]);
             $record = $stmt->fetch();
             if (!$record || !can_access_zone($user,(int)$record['zone_id'])) throw new RuntimeException('Rapport hors de votre périmètre.');
-            $pdo->prepare('UPDATE reports SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=? WHERE id=? AND status=?')
-                ->execute([$decision,$user['id'],$comment ?: null,$reportId,'submitted']);
+            $update = $pdo->prepare('UPDATE reports SET status=?,reviewed_by=?,reviewed_at=NOW(),review_comment=? WHERE id=? AND status=?');
+            $update->execute([$decision,$user['id'],$comment ?: null,$reportId,'submitted']);
+            if ($update->rowCount() !== 1) throw new RuntimeException('Ce rapport a déjà été traité ou n’est plus en attente.');
+            notify_report_author($pdo,$reportId,(int)$record['created_by'],$decision,$comment ?: null);
             audit($pdo,(int)$user['id'],'report_'.$decision,'report',$reportId,$comment);
             flash($decision === 'validated' ? 'Rapport validé.' : 'Rapport rejeté.');
             redirect('index.php?page=reports');
@@ -188,7 +207,11 @@ function page_header(string $title, ?array $user): void {
     echo '<title>'.e($title).' — SIGSAS</title><link rel="stylesheet" href="assets/style.css"></head><body>';
     if ($user) {
         echo '<aside class="sidebar"><a class="logo" href="index.php">SIGSAS</a><p class="side-caption">Suivi sanitaire</p><nav>';
+        $unreadStmt = $pdo->prepare('SELECT COUNT(*) FROM notifications WHERE user_id=? AND is_read=0');
+        $unreadStmt->execute([(int)$user['id']]);
+        $unreadCount = (int)$unreadStmt->fetchColumn();
         echo '<a href="index.php?page=dashboard">Tableau de bord</a><a href="index.php?page=reports">Rapports</a>';
+        echo '<a href="index.php?page=notifications">Notifications'.($unreadCount > 0 ? ' ('.$unreadCount.')' : '').'</a>';
         if (in_array($user['role'],['admin','coordinator'],true)) echo '<a href="index.php?page=areas">Aires de Santé</a>';
         if ($user['role']==='admin') echo '<a href="index.php?page=zones">Zones de Santé</a><a href="index.php?page=users">Utilisateurs</a><a href="index.php?page=audit">Journal d’audit</a>';
         echo '</nav><div class="side-user"><strong>'.e($user['full_name']).'</strong><span>'.e(role_label($user['role'])).'</span>';
@@ -220,6 +243,7 @@ if ($page === 'areas') $title = 'Aires de Santé';
 if ($page === 'users') $title = 'Utilisateurs';
 if ($page === 'reports' || $page === 'report-new' || $page === 'report-view') $title = 'Rapports sanitaires';
 if ($page === 'audit') $title = 'Journal d’audit';
+if ($page === 'notifications') $title = 'Notifications';
 page_header($title,$user);
 
 if ($page === 'dashboard') {
@@ -341,6 +365,23 @@ if ($page === 'dashboard') {
         echo '<tr><td>'.e($r['area_name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['period_start']).' au '.e($r['period_end']).'</td><td>'.e($r['author']).'</td><td><span class="status '.e($r['status']).'">'.e($r['status']).'</span></td><td><a class="button small-button" href="index.php?page=report-view&id='.(int)$r['id'].'">Voir le rapport</a></td></tr>';
     }
     if(!$reports) echo '<tr><td colspan="6" class="empty">Aucun rapport enregistré pour le moment.</td></tr>';
+    echo '</tbody></table></div></section>';
+} elseif ($page === 'notifications') {
+    echo '<section class="page-heading"><div><p class="eyebrow">Centre de notifications</p><h1>Mes notifications</h1><p class="muted">Informations concernant la transmission et le contrôle de vos rapports.</p></div>';
+    echo '<form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="mark_all_notifications_read"><button class="button secondary" type="submit">Tout marquer comme lu</button></form></section>';
+    $stmt = $pdo->prepare('SELECT n.*,r.id AS linked_report_id FROM notifications n LEFT JOIN reports r ON r.id=n.report_id WHERE n.user_id=? ORDER BY n.created_at DESC LIMIT 100');
+    $stmt->execute([(int)$user['id']]);
+    $notifications = $stmt->fetchAll();
+    echo '<section class="panel"><div class="table-wrap"><table><thead><tr><th>Notification</th><th>Date</th><th>État</th><th>Action</th></tr></thead><tbody>';
+    foreach ($notifications as $notification) {
+        echo '<tr><td><strong>'.e($notification['title']).'</strong><br>'.e($notification['message']).'</td><td>'.e($notification['created_at']).'</td><td>'.($notification['is_read'] ? 'Lue' : '<span class="status submitted">Non lue</span>').'</td><td>';
+        if (!$notification['is_read']) {
+            echo '<form method="post"><input type="hidden" name="csrf_token" value="'.e(csrf_token()).'"><input type="hidden" name="action" value="mark_notification_read"><input type="hidden" name="notification_id" value="'.(int)$notification['id'].'"><button class="button small-button" type="submit">Marquer comme lue</button></form>';
+        }
+        if ($notification['linked_report_id']) echo ' <a class="button small-button secondary" href="index.php?page=report-view&id='.(int)$notification['linked_report_id'].'">Voir le rapport</a>';
+        echo '</td></tr>';
+    }
+    if (!$notifications) echo '<tr><td colspan="4" class="empty">Aucune notification pour le moment.</td></tr>';
     echo '</tbody></table></div></section>';
 } elseif ($page === 'audit') {
     require_role(['admin']);
