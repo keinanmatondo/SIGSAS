@@ -226,13 +226,13 @@ if ($page === 'dashboard') {
     $where = ''; $params = [];
     if ($user['role'] === 'coordinator') { $where = ' WHERE z.id=?'; $params[] = $user['zone_id']; }
     elseif ($user['role'] === 'area_agent') { $where = ' WHERE a.id=?'; $params[] = $user['area_id']; }
-    $zoneCount = $user['role']==='admin' ? (int)$pdo->query('SELECT COUNT(*) FROM health_zones WHERE active=1')->fetchColumn() : 1;
+    $zoneCount = ($user['role']==='admin' || ($user['role']==='reader' && empty($user['zone_id']))) ? (int)$pdo->query('SELECT COUNT(*) FROM health_zones WHERE active=1')->fetchColumn() : 1;
     $areaSql = 'SELECT COUNT(*) FROM health_areas a JOIN health_zones z ON z.id=a.zone_id';
-    if ($user['role']==='coordinator') $areaSql .= ' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='coordinator' || ($user['role']==='reader' && !empty($user['zone_id']))) $areaSql .= ' WHERE z.id='.(int)$user['zone_id'];
     if ($user['role']==='area_agent') $areaSql .= ' WHERE a.id='.(int)$user['area_id'];
     $areaCount = (int)$pdo->query($areaSql)->fetchColumn();
     $reportSql = 'SELECT r.status,COUNT(*) AS total FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id';
-    if ($user['role']==='coordinator') $reportSql .= ' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='coordinator' || ($user['role']==='reader' && !empty($user['zone_id']))) $reportSql .= ' WHERE z.id='.(int)$user['zone_id'];
     if ($user['role']==='area_agent') $reportSql .= ' WHERE a.id='.(int)$user['area_id'];
     $reportSql .= ' GROUP BY r.status';
     $statuses = ['draft'=>0,'submitted'=>0,'validated'=>0,'rejected'=>0];
@@ -243,7 +243,7 @@ if ($page === 'dashboard') {
     foreach (['draft'=>'Brouillons','submitted'=>'Soumis','validated'=>'Validés','rejected'=>'Rejetés'] as $key=>$label) echo '<div><span>'.e($label).'</span><strong>'.$statuses[$key].'</strong></div>';
     echo '</div></section>';
     $latestSql = 'SELECT r.id,r.period_start,r.period_end,r.status,a.name AS area_name,z.name AS zone_name FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id';
-    if ($user['role']==='coordinator') $latestSql .= ' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='coordinator' || ($user['role']==='reader' && !empty($user['zone_id']))) $latestSql .= ' WHERE z.id='.(int)$user['zone_id'];
     if ($user['role']==='area_agent') $latestSql .= ' WHERE a.id='.(int)$user['area_id'];
     $latestSql .= ' ORDER BY r.updated_at DESC LIMIT 8';
     echo '<section class="panel"><div class="panel-head"><h2>Dernières transmissions</h2><a href="index.php?page=reports">Tout voir</a></div><div class="table-wrap"><table><thead><tr><th>Aire</th><th>Zone</th><th>Période</th><th>Statut</th></tr></thead><tbody>';
@@ -330,7 +330,7 @@ if ($page === 'dashboard') {
     }
 } elseif ($page === 'reports') {
     $sql='SELECT r.*,a.name AS area_name,z.name AS zone_name,u.full_name AS author FROM reports r JOIN health_areas a ON a.id=r.area_id JOIN health_zones z ON z.id=a.zone_id JOIN users u ON u.id=r.created_by';
-    if ($user['role']==='coordinator') $sql.=' WHERE z.id='.(int)$user['zone_id'];
+    if ($user['role']==='coordinator' || ($user['role']==='reader' && !empty($user['zone_id']))) $sql.=' WHERE z.id='.(int)$user['zone_id'];
     if ($user['role']==='area_agent') $sql.=' WHERE a.id='.(int)$user['area_id'];
     $sql.=' ORDER BY r.period_start DESC,r.created_at DESC';
     $reports=$pdo->query($sql)->fetchAll();
