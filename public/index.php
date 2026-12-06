@@ -211,7 +211,7 @@ function page_header(string $title, ?array $user): void {
         $unreadStmt = $pdo->prepare('SELECT COUNT(*) FROM notifications WHERE user_id=? AND is_read=0');
         $unreadStmt->execute([(int)$user['id']]);
         $unreadCount = (int)$unreadStmt->fetchColumn();
-        echo '<a href="index.php?page=dashboard">Tableau de bord</a><a href="index.php?page=reports">Rapports</a>';
+        echo '<a href="index.php?page=dashboard">Tableau de bord</a><a href="index.php?page=reports">Rapports</a><a href="index.php?page=monitoring">Suivi des transmissions</a>';
         echo '<a href="index.php?page=notifications">Notifications'.($unreadCount > 0 ? ' ('.$unreadCount.')' : '').'</a>';
         if (in_array($user['role'],['admin','coordinator'],true)) echo '<a href="index.php?page=areas">Aires de Santé</a>';
         if ($user['role']==='admin') echo '<a href="index.php?page=zones">Zones de Santé</a><a href="index.php?page=users">Utilisateurs</a><a href="index.php?page=audit">Journal d’audit</a>';
@@ -245,6 +245,7 @@ if ($page === 'users') $title = 'Utilisateurs';
 if ($page === 'reports' || $page === 'report-new' || $page === 'report-view') $title = 'Rapports sanitaires';
 if ($page === 'audit') $title = 'Journal d’audit';
 if ($page === 'notifications') $title = 'Notifications';
+if ($page === 'monitoring') $title = 'Suivi des transmissions';
 page_header($title,$user);
 
 if ($page === 'dashboard') {
@@ -367,6 +368,76 @@ if ($page === 'dashboard') {
         echo '<tr><td>'.e($r['area_name']).'</td><td>'.e($r['zone_name']).'</td><td>'.e($r['period_start']).' au '.e($r['period_end']).'</td><td>'.e($r['author']).'</td><td><span class="status '.e($r['status']).'">'.e($r['status']).'</span></td><td><a class="button small-button" href="index.php?page=report-view&id='.(int)$r['id'].'">Voir le rapport</a></td></tr>';
     }
     if(!$reports) echo '<tr><td colspan="6" class="empty">Aucun rapport enregistré pour le moment.</td></tr>';
+    echo '</tbody></table></div></section>';
+} elseif ($page === 'monitoring') {
+    require_once dirname(__DIR__) . '/app/reporting.php';
+    $today = new DateTimeImmutable('today');
+    $areaSql = 'SELECT a.id,a.code,a.name AS area_name,z.id AS zone_id,z.name AS zone_name,z.created_at AS zone_created_at,f.code AS frequency_code,f.label AS frequency_label,f.days_per_period FROM health_areas a JOIN health_zones z ON z.id=a.zone_id JOIN report_frequencies f ON f.id=z.frequency_id WHERE a.active=1 AND z.active=1';
+    $areaParams = [];
+    if ($user['role'] === 'coordinator' || ($user['role'] === 'reader' && !empty($user['zone_id']))) {
+        $areaSql .= ' AND z.id=?';
+        $areaParams[] = (int)$user['zone_id'];
+    } elseif ($user['role'] === 'area_agent') {
+        $areaSql .= ' AND a.id=?';
+        $areaParams[] = (int)$user['area_id'];
+    }
+    $areaSql .= ' ORDER BY z.name,a.name';
+    $areaStmt = $pdo->prepare($areaSql);
+    $areaStmt->execute($areaParams);
+    $areasToMonitor = $areaStmt->fetchAll();
+    $reportStmt = $pdo->prepare('SELECT id,status,submitted_at,reviewed_at FROM reports WHERE area_id=? AND period_start=? AND period_end=? LIMIT 1');
+    $monitorRows = [];
+    $monitorCounts = ['validated'=>0,'submitted'=>0,'draft'=>0,'late'=>0,'ongoing'=>0,'unsupported'=>0];
+    foreach ($areasToMonitor as $area) {
+        $period = reporting_period((string)$area['frequency_code'],$today);
+        if ($period === null) {
+            $monitorCounts['unsupported']++;
+            $monitorRows[] = ['area'=>$area,'period'=>null,'report'=>null,'label'=>'Périodicité non prise en charge','class'=>'draft'];
+            continue;
+        }
+        $reportStmt->execute([(int)$area['id'],$period['start'],$period['end']]);
+        $report = $reportStmt->fetch() ?: null;
+        if ($report && $report['status'] === 'validated') {
+            $label = 'Validé'; $class = 'validated'; $monitorCounts['validated']++;
+        } elseif ($report && $report['status'] === 'submitted') {
+            $submittedDate = $report['submitted_at'] ? substr((string)$report['submitted_at'],0,10) : null;
+            if ($submittedDate && $submittedDate > $period['end']) {
+                $label = 'Soumis en retard'; $class = 'submitted'; $monitorCounts['late']++;
+            } else {
+                $label = 'Soumis'; $class = 'submitted'; $monitorCounts['submitted']++;
+            }
+        } elseif ($report && $report['status'] === 'draft') {
+            if ($period['end'] < $today->format('Y-m-d')) {
+                $label = 'En retard (brouillon)'; $class = 'rejected'; $monitorCounts['late']++;
+            } else {
+                $label = 'Brouillon'; $class = 'draft'; $monitorCounts['draft']++;
+            }
+        } elseif ($report && $report['status'] === 'rejected') {
+            if ($period['end'] < $today->format('Y-m-d')) {
+                $label = 'En retard (rejeté)'; $class = 'rejected'; $monitorCounts['late']++;
+            } else {
+                $label = 'À corriger'; $class = 'rejected'; $monitorCounts['draft']++;
+            }
+        } elseif ($period['end'] < $today->format('Y-m-d')) {
+            $label = 'En retard'; $class = 'rejected'; $monitorCounts['late']++;
+        } else {
+            $label = 'Période en cours'; $class = 'draft'; $monitorCounts['ongoing']++;
+        }
+        $monitorRows[] = ['area'=>$area,'period'=>$period,'report'=>$report,'label'=>$label,'class'=>$class];
+    }
+    echo '<section class="page-heading"><div><p class="eyebrow">Contrôle périodique</p><h1>Suivi des transmissions</h1><p class="muted">État des rapports attendus pour la période de chaque Zone de Santé.</p></div></section>';
+    echo '<section class="stats"><article class="stat"><span>Rapports validés</span><strong>'.$monitorCounts['validated'].'</strong></article><article class="stat"><span>Soumis en attente</span><strong>'.$monitorCounts['submitted'].'</strong></article><article class="stat"><span>En retard</span><strong>'.$monitorCounts['late'].'</strong></article><article class="stat"><span>Périodes en cours</span><strong>'.$monitorCounts['ongoing'].'</strong></article></section>';
+    echo '<section class="panel"><p class="muted small">La période est calculée selon la fréquence de chaque Zone : semaine du lundi au dimanche, mois civil ou trimestre civil. Un rapport est considéré en retard après la fin de sa période s’il n’a pas été soumis. Aucun délai de grâce n’est appliqué dans cette version.</p><div class="table-wrap"><table><thead><tr><th>Zone</th><th>Aire de Santé</th><th>Fréquence</th><th>Période attendue</th><th>État</th><th>Rapport</th></tr></thead><tbody>';
+    foreach ($monitorRows as $row) {
+        $area = $row['area']; $period = $row['period']; $report = $row['report'];
+        echo '<tr><td>'.e($area['zone_name']).'</td><td>'.e($area['area_name']).'</td><td>'.e($area['frequency_label']).'</td>';
+        echo '<td>'.($period ? e($period['start']).' au '.e($period['end']) : '—').'</td>';
+        echo '<td><span class="status '.e($row['class']).'">'.e($row['label']).'</span></td><td>';
+        if ($report) echo '<a class="button small-button secondary" href="index.php?page=report-view&id='.(int)$report['id'].'">Voir</a>';
+        else echo '—';
+        echo '</td></tr>';
+    }
+    if (!$monitorRows) echo '<tr><td colspan="6" class="empty">Aucune Aire de Santé active dans votre périmètre.</td></tr>';
     echo '</tbody></table></div></section>';
 } elseif ($page === 'notifications') {
     echo '<section class="page-heading"><div><p class="eyebrow">Centre de notifications</p><h1>Mes notifications</h1><p class="muted">Informations concernant la transmission et le contrôle de vos rapports.</p></div>';
