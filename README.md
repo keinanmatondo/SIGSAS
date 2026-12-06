@@ -14,6 +14,7 @@ Application web PHP/MySQL pour organiser le suivi multi-Zones de Santé, enregis
 - Tableau de bord et journal d'audit.
 - Notifications lors de la soumission, de la validation et du rejet des rapports.
 - Export CSV des rapports, limité au périmètre d'accès de l'utilisateur et tracé dans le journal d'audit.
+- Suivi de la dernière période échue par Aire de Santé et détection des transmissions en retard.
 - Fréquence des rapports configurable par Zone.
 - Interface responsive.
 
@@ -56,7 +57,7 @@ Guide détaillé : docs/deploiement-xampp.md. Guide opérateur : docs/manuel-uti
 
 ## État du projet
 
-Cette version est un socle fonctionnel de démonstration. Les exports CSV de travail sont disponibles. Les exports officiels avec modèles institutionnels, alertes avancées, imports Excel, synchronisation hors ligne multi-appareils et indicateurs sanitaires personnalisés nécessitent des ateliers de validation et des développements complémentaires.
+Cette version est un socle fonctionnel de démonstration. Les exports CSV de travail sont disponibles. Le suivi des retards couvre actuellement les fréquences hebdomadaire, mensuelle et trimestrielle, sans rappel automatique ni délai de grâce. Les exports officiels avec modèles institutionnels, rappels automatiques, imports Excel, synchronisation hors ligne multi-appareils et indicateurs sanitaires personnalisés nécessitent des ateliers de validation et des développements complémentaires.
 
 ## Licence
 
